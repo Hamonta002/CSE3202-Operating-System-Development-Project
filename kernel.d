@@ -1,2 +1,2 @@
-kernel.o: kernel.c types.h serial.h string.h scheduler.h process.h \
- memory.h
+kernel.o: kernel.c types.h serial.h scheduler.h process.h memory.h \
+ string.h types.h

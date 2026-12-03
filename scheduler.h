@@ -2,7 +2,7 @@
 #define SCHEDULER_H
 #include "types.h"
 
-#define QUANTUM       10
+#define QUANTUM       1
 #define AGE_INTERVAL  25
 #define AGE_INCREMENT 1
 

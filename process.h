@@ -30,6 +30,8 @@ struct process_entry {
     char *stkptr;
     char *stkbase;
     void *heap;
+    void *ipc_pipe;
+    int ipc_message_avail;
     int heap_size;
     int stack_size;
 
@@ -64,6 +66,7 @@ int  ready_first_priority(void);
 void process_init(void);
 int  create_process(void *func, uint32_t stack_size, uint32_t heap_size, char *name, int priority);
 int  kill(int pid);
+int  exit_process();
 int  ready(int pid);
 int  suspend(int pid);
 int  resume(int pid);
@@ -75,8 +78,8 @@ void stop_dummies(void);
 void resume_dummies(void);
 void userret(void);
 
-int      send(int pid, uint32_t msg);
-uint32_t receive(void);
-int      recvclr(void);
+int ipc_send(int pid, void *msg, int len);
+int ipc_msg_avail();
+void *ipc_receive(void);
 
 #endif

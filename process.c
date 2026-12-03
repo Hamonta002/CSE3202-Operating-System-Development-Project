@@ -5,6 +5,8 @@
 #include "scheduler.h"
 #include "serial.h"
 
+#define IPC_SIZE 1024
+
 struct process_entry process_table[NPROC];
 int current_pid;
 int process_count;
@@ -13,12 +15,6 @@ struct queue_entry ready_queue_head;
 struct queue_entry ready_queue_tail;
 static struct queue_entry queue_nodes[NPROC];
 
-static int ipc_receiver_pid = -1;
-static int dummy1_pid = -1;
-static int dummy2_pid = -1;
-volatile int ipc_send_pending = 0;
-volatile int dummies_stopped = 0;
-static uint32_t ipc_msg_seq = 0;
 
 void queue_init(void)
 {
@@ -68,11 +64,9 @@ void ready_enqueue(int pid, int prio)
         return;
 
     ready_remove(pid);
-
     node = &queue_nodes[pid];
     node->key = prio;
 
-    /* Descending order by priority; equal priorities stay FIFO for round-robin */
     curr = ready_queue_head.next;
     while (curr != &ready_queue_tail && curr->key >= prio) {
         curr = curr->next;
@@ -135,69 +129,6 @@ static int new_pid(void)
     return SYSERR;
 }
 
-void dummy1(void)
-{
-    while (1) {
-        if (dummies_stopped) {
-            suspend(getpid());
-            continue;
-        }
-        if (ipc_send_pending && ipc_receiver_pid > 0) {
-            ipc_send_pending = 0;
-            ipc_msg_seq++;
-            send(ipc_receiver_pid, ipc_msg_seq);
-        }
-        serial_putc('a');
-        for (volatile int j = 0; j < 500000; j++) {
-            if (dummies_stopped)
-                break;
-            if (ipc_send_pending && ipc_receiver_pid > 0) {
-                ipc_send_pending = 0;
-                ipc_msg_seq++;
-                send(ipc_receiver_pid, ipc_msg_seq);
-            }
-        }
-    }
-}
-
-void dummy2(void)
-{
-    while (1) {
-        if (dummies_stopped) {
-            suspend(getpid());
-            continue;
-        }
-        serial_putc('b');
-        for (volatile int j = 0; j < 500000; j++) {
-            if (dummies_stopped)
-                break;
-        }
-    }
-}
-
-void dummy3(void)
-{
-    while (1) {
-        uint32_t msg = receive();
-        serial_puts("\n[IPC] dummy3 received message #");
-        /* Print decimal message number */
-        char buf[12];
-        int idx = 0;
-        uint32_t n = msg;
-        if (n == 0) {
-            buf[idx++] = '0';
-        } else {
-            while (n > 0 && idx < 11) {
-                buf[idx++] = (char)('0' + (n % 10));
-                n /= 10;
-            }
-        }
-        while (idx > 0) {
-            serial_putc(buf[--idx]);
-        }
-        serial_puts(" from dummy1\n");
-    }
-}
 
 void process_init(void)
 {
@@ -225,11 +156,6 @@ void process_init(void)
     process_table[NULLPROC].parent = NULLPROC;
     process_table[NULLPROC].has_msg = FALSE;
     strcpy(process_table[NULLPROC].name, "null");
-
-    dummies_stopped = 0;
-    ipc_receiver_pid = create_process(&dummy3, 1024 * 16, 1024 * 16, "dummy3", 35);
-    dummy1_pid = create_process(&dummy1, 1024 * 16, 1024 * 16, "dummy1", 30);
-    dummy2_pid = create_process(&dummy2, 1024 * 16, 1024 * 16, "dummy2", 10);
 }
 
 void userret(void)
@@ -267,6 +193,8 @@ int create_process(void *func, uint32_t stack_size, uint32_t heap_size, char *na
     process_table[pid].sleep_ticks = 0;
     process_table[pid].stkbase = (char *)sp;
     process_table[pid].stack_size = (int)stack_size;
+    process_table[pid].ipc_pipe = new_heap(IPC_SIZE);
+    process_table[pid].ipc_message_avail = 0;
     process_table[pid].heap = new_heap(heap_size);
     process_table[pid].heap_size = (int)heap_size;
     process_table[pid].parent = current_pid;
@@ -374,7 +302,7 @@ int kill(int pid)
 
     prptr = &process_table[pid];
     process_count--;
-    send(prptr->parent, (uint32_t)pid);
+//    send(prptr->parent, (uint32_t)pid);
 
     switch (prptr->state) {
         case PR_STATE_CURRENT:
@@ -397,6 +325,12 @@ int kill(int pid)
 int getpid(void)
 {
     return current_pid;
+}
+
+int exit_process(){
+    if(getpid()==0) return 1;
+    kill(getpid());
+    return 0;
 }
 
 int getprio(int pid)
@@ -456,83 +390,35 @@ void sleep_ticks(int ticks)
     irq_restore(im);
 }
 
-void stop_dummies(void)
-{
+int ipc_send(int pid, void *msg, int len){
     uint32_t im = irq_save();
-    dummies_stopped = 1;
-    irq_restore(im);
-}
+    int i;
 
-void resume_dummies(void)
-{
-    uint32_t im = irq_save();
-    dummies_stopped = 0;
-    resched_cntl(DEFER_START);
-    if (dummy1_pid > 0 && process_table[dummy1_pid].state == PR_STATE_SUSP) {
-        resume(dummy1_pid);
-    }
-    if (dummy2_pid > 0 && process_table[dummy2_pid].state == PR_STATE_SUSP) {
-        resume(dummy2_pid);
-    }
-    resched_cntl(DEFER_STOP);
-    irq_restore(im);
-}
-
-int send(int pid, uint32_t msg)
-{
-    uint32_t im = irq_save();
-    struct process_entry *prptr;
-
-    if (isbadpid(pid)) {
+    if (isbadpid(pid) || pid == NULLPROC || len <= 0 || len > IPC_SIZE ||
+        process_table[pid].ipc_message_avail) {
         irq_restore(im);
         return SYSERR;
     }
 
-    prptr = &process_table[pid];
-    if (prptr->has_msg) {
-        irq_restore(im);
-        return SYSERR;
-    }
+    for (i = 0; i < len; i++)
+        ((char *)process_table[pid].ipc_pipe)[i] = ((char *)msg)[i];
 
-    prptr->msg = msg;
-    prptr->has_msg = TRUE;
-
-    if (prptr->state == PR_STATE_RECV) {
-        ready(pid);
-    }
-
+    process_table[pid].ipc_message_avail = 1;
     irq_restore(im);
     return OK;
 }
-
-uint32_t receive(void)
-{
-    uint32_t im = irq_save();
-    struct process_entry *prptr = &process_table[current_pid];
-    uint32_t msg;
-
-    if (prptr->has_msg == FALSE) {
-        prptr->state = PR_STATE_RECV;
-        resched();
-    }
-
-    msg = prptr->msg;
-    prptr->has_msg = FALSE;
-    irq_restore(im);
-    return msg;
+int ipc_msg_avail(){
+    return process_table[getpid()].ipc_message_avail;
 }
 
-int recvclr(void)
-{
+void *ipc_receive(void){
     uint32_t im = irq_save();
-    struct process_entry *prptr = &process_table[current_pid];
-    int msg;
+    struct process_entry *p = &process_table[getpid()];
+    void *msg = NULL;
 
-    if (prptr->has_msg == TRUE) {
-        msg = (int)prptr->msg;
-        prptr->has_msg = FALSE;
-    } else {
-        msg = OK;
+    if (p->ipc_message_avail) {
+        msg = p->ipc_pipe;
+        p->ipc_message_avail = 0;
     }
 
     irq_restore(im);
