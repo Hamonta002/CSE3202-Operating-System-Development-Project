@@ -54,6 +54,10 @@ static int serial_received(void) {
     return inb(COM1 + 5) & 0x01;
 }
 
+int serial_available(void) {
+    return serial_received();
+}
+
 char serial_getc(void) {
     while (!serial_received());
     return inb(COM1);
