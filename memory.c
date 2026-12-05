@@ -223,3 +223,33 @@ void *memory_free(void *startAddress, int size)
     free_heap(startAddress, (void *)((uint32_t)startAddress + (uint32_t)size));
     return startAddress;
 }
+
+
+int get_total_memory(void)
+{
+    return (int)(MEM_END - align8((uint32_t)&__kernel_end));
+}
+
+int get_free_memory(void)
+{
+    uint32_t im = irq_save();
+    uint32_t free_bytes;
+    int i;
+
+    free_bytes = stack_free_addr - heap_free_addr;
+
+    for (i = 0; i < heap_free_count; i++) {
+        free_bytes += heap_free[i].size;
+    }
+    for (i = 0; i < stack_free_count; i++) {
+        free_bytes += stack_free[i].size;
+    }
+
+    irq_restore(im);
+    return (int)free_bytes;
+}
+
+int get_allocated_memory(void)
+{
+    return get_total_memory() - get_free_memory();
+}

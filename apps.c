@@ -85,3 +85,35 @@ void live_counter(char *cmd){
     }
     exit_process();
 }
+
+int receiver_pid = 0;
+void receiver_bg(){
+    receiver_pid = getpid();
+    while(1){
+        if(ipc_msg_avail()){
+            char *msg = (char *)(ipc_receive());
+            serial_puts("IPC MSG RECEIVE: ");
+            serial_puts(msg);
+        }
+    }
+}
+
+void sender(char *cmd){
+    char *msg = argv(cmd, 1);
+    ipc_send(receiver_pid, msg, strlen(msg)+1);
+}
+
+void memory_stat(){
+    serial_puts("== Memory status == \n");
+    serial_puts("# Free: ");
+    serial_puts(str(get_free_memory()/1024));
+    serial_puts(" KiB\n");
+    serial_puts("# Used: ");
+    serial_puts(str(get_allocated_memory()/1024));
+    serial_puts(" KiB\n");
+    serial_puts("# Total: ");
+    serial_puts(str(get_total_memory()/1024));
+    serial_puts(" KiB\n");
+
+    exit_process();
+}
